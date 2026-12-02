@@ -470,6 +470,9 @@ function log(action,id,detail){
 }
 function stats(){$('nMoves').textContent=db.records.filter(r=>r.kind==='movement').length;$('nChecks').textContent=db.records.filter(r=>r.kind==='check').length}
 async function loadCloudData(){
+  let local=null;try{local=await idbGetSnapshot()}catch(e){console.warn('No se pudo leer la copia local antes de cargar la nube',e)}
+  if(!local){try{const raw=safeLocalGet(offlineKey());if(raw)local=JSON.parse(raw)}catch(e){console.warn('Copia local alternativa no legible',e)}}
+  const keepLocal=!!(local?.pending||safeLocalGet(pendingKey())==='1');
   const [rr,ar,pr]=await Promise.all([
     supabaseClient.from('control_ti_records').select('*').order('created_at',{ascending:false}),
     supabaseClient.from('control_ti_audit').select('*').order('created_at',{ascending:false}).limit(1000),
@@ -477,12 +480,23 @@ async function loadCloudData(){
   ]);
   if(rr.error)throw rr.error;if(ar.error)throw ar.error;if(pr.error)throw pr.error;
   const rows=rr.data||[];
-  db.records=rows.filter(x=>!x.deleted_at).map(x=>{const payload={...x.payload};delete payload.serial;return {...payload,__created_by:x.created_by};});
-  db.trash=rows.filter(x=>x.deleted_at).map(x=>{const payload={...x.payload};delete payload.serial;return {id:x.id,record:{...payload,__created_by:x.created_by},by:x.deleted_by_name||'—',at:new Date(x.deleted_at).toLocaleString('es-CO'),deleted_at:x.deleted_at};});
-  const renamed=normalizeLegacyTL();if(renamed)localStorage.setItem(pendingKey(),'1');
-  db.audit=(ar.data||[]).map(x=>({id:x.id,record:x.record_id,action:x.action,detail:x.detail,by:x.actor_name,at:new Date(x.created_at).toLocaleString('es-CO')}));
+  const cloudRecords=rows.filter(x=>!x.deleted_at).map(x=>{const payload={...x.payload};delete payload.serial;return {...payload,__created_by:x.created_by};});
+  const cloudTrash=rows.filter(x=>x.deleted_at).map(x=>{const payload={...x.payload};delete payload.serial;return {id:x.id,record:{...payload,__created_by:x.created_by},by:x.deleted_by_name||'—',at:new Date(x.deleted_at).toLocaleString('es-CO'),deleted_at:x.deleted_at};});
+  if(keepLocal){
+    const merge=(cloud,offline)=>{const map=new Map(cloud.map(x=>[x.id,x]));for(const x of offline||[])map.set(x.id,x);return [...map.values()]};
+    const localRecords=local?.records||[],localTrash=local?.trash||[];
+    db.records=merge(cloudRecords,localRecords.filter(x=>!localTrash.some(t=>t.id===x.id)));
+    db.trash=merge(cloudTrash,localTrash);
+    const cloudAudit=(ar.data||[]).map(x=>({id:x.id,record:x.record_id,action:x.action,detail:x.detail,by:x.actor_name,at:new Date(x.created_at).toLocaleString('es-CO')}));
+    db.audit=merge(cloudAudit,local?.audit||[]);
+  }else{
+    db.records=cloudRecords;db.trash=cloudTrash;
+    db.audit=(ar.data||[]).map(x=>({id:x.id,record:x.record_id,action:x.action,detail:x.detail,by:x.actor_name,at:new Date(x.created_at).toLocaleString('es-CO')}));
+  }
+  const renamed=normalizeLegacyTL();if(renamed)safeLocalSet(pendingKey(),'1');
   profiles=pr.data||[];render();
-  await saveLocalSnapshot(false);
+  await saveLocalSnapshot(keepLocal||renamed);
+  if((keepLocal||renamed)&&navigator.onLine&&current?.userId)await syncPending();
 }
 function setupAppUI(){
   TL.forEach(t=>['moveTL','checkTL'].forEach(id=>{if(!Array.from($(id).options).some(o=>o.value===t))$(id).add(new Option(t,t))}));
