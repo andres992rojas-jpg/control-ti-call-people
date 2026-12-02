@@ -379,7 +379,7 @@ main{max-width:1320px}.card,.login{background:linear-gradient(145deg,#15131b,#0b
 const SUPABASE_URL='https://qexmjowbrdzrqebeumhc.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY='sb_publishable_edh-W8NXk4-KTnh00iGGSA_uNx7RF6U';
 if(!window.supabase?.createClient){alert('No se pudo cargar el componente de conexión. Revisa tu conexión a internet.')}const supabaseClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
-const TL=['OSSO','PILAR','JEISSON','BREYNER','JIMENA','LAURA','PAULA','NICK'], ITEMS=['Computadores encendidos y funcionando','Conexión a internet','Cargadores disponibles','Novedades o daños en computadores'],KEY='callpeople_controlti_v1';
+const TL=['OSSO','JOSE','JEISSON','BREYNER','JIMENA','LAURA','PAULA','NICK'], ITEMS=['Computadores encendidos y funcionando','Conexión a internet','Cargadores disponibles','Novedades o daños en computadores'],KEY='callpeople_controlti_v1';
 let db={records:[],trash:[],audit:[]},current=null,profiles=[],liveChannel=null;
 const $=x=>document.getElementById(x);
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -391,22 +391,41 @@ const who=()=>current?.name||'Usuario TI';
 function cleanPayload(r){let x={...r};delete x.__created_by;return x}
 const offlineKey=()=>KEY+'_offline_'+(current?.userId||'guest');
 const pendingKey=()=>offlineKey()+'_pending';
-let syncRunning=false;
-function saveLocalSnapshot(pending=true){
-  try{
-    localStorage.setItem(offlineKey(),JSON.stringify({records:db.records,trash:db.trash,audit:db.audit,profiles,updatedAt:new Date().toISOString()}));
-    if(pending)localStorage.setItem(pendingKey(),'1');
-    setSyncStatus(pending?'pending':'saved');
-    return true;
-  }catch(e){console.error('No se pudo guardar copia local',e);setSyncStatus('error');return false}
+const LOCAL_DB_NAME='control_ti_local_v2';
+let localDbPromise=null,syncRunning=false;
+function openLocalDb(){
+  if(!('indexedDB' in window))return Promise.reject(new Error('IndexedDB no está disponible'));
+  if(!localDbPromise)localDbPromise=new Promise((resolve,reject)=>{const req=indexedDB.open(LOCAL_DB_NAME,1);req.onupgradeneeded=()=>{if(!req.result.objectStoreNames.contains('snapshots'))req.result.createObjectStore('snapshots')};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)});
+  return localDbPromise;
 }
-function loadLocalSnapshot(){
-  try{const raw=localStorage.getItem(offlineKey());if(!raw)return false;const data=JSON.parse(raw);db.records=data.records||[];db.trash=data.trash||[];db.audit=data.audit||[];profiles=data.profiles||[];render();return true}catch(e){console.error('Copia local dañada',e);return false}
+async function idbPutSnapshot(value){const d=await openLocalDb();await new Promise((resolve,reject)=>{const tx=d.transaction('snapshots','readwrite');tx.objectStore('snapshots').put(value,offlineKey());tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('Transacción local cancelada'))})}
+async function idbGetSnapshot(){const d=await openLocalDb();return await new Promise((resolve,reject)=>{const tx=d.transaction('snapshots','readonly'),req=tx.objectStore('snapshots').get(offlineKey());req.onsuccess=()=>resolve(req.result||null);req.onerror=()=>reject(req.error)})}
+function normalizeLegacyTL(){let changed=false;const fix=r=>{if(r&&String(r.tl||'').trim().toUpperCase()==='PILAR'){r.tl='JOSE';changed=true}};db.records.forEach(fix);db.trash.forEach(x=>fix(x.record));return changed}
+async function saveLocalSnapshot(pending=true){
+  const snapshot={records:db.records,trash:db.trash,audit:db.audit,profiles,updatedAt:new Date().toISOString()};
+  try{
+    await idbPutSnapshot(snapshot);
+    if(pending)localStorage.setItem(pendingKey(),'1');
+    setSyncStatus(pending?'pending':'saved');return true;
+  }catch(idbError){
+    try{localStorage.setItem(offlineKey(),JSON.stringify(snapshot));if(pending)localStorage.setItem(pendingKey(),'1');setSyncStatus(pending?'pending':'saved');return true}
+    catch(storageError){console.error('Falló IndexedDB y localStorage',idbError,storageError);setSyncStatus('error');return false}
+  }
+}
+async function loadLocalSnapshot(){
+  try{
+    let data=null;try{data=await idbGetSnapshot()}catch(e){console.warn('No se pudo leer IndexedDB',e)}
+    if(!data){const raw=localStorage.getItem(offlineKey());if(raw)data=JSON.parse(raw)}
+    if(!data)return false;
+    db.records=data.records||[];db.trash=data.trash||[];db.audit=data.audit||[];profiles=data.profiles||[];
+    if(normalizeLegacyTL())localStorage.setItem(pendingKey(),'1');
+    render();return true;
+  }catch(e){console.error('Copia local dañada',e);return false}
 }
 function setSyncStatus(state){
   let el=$('cloudSyncStatus');
   if(!el){el=document.createElement('div');el.id='cloudSyncStatus';el.setAttribute('role','status');document.body.appendChild(el)}
-  const labels={pending:'● Guardado en este PC · pendiente de nube',syncing:'↻ Sincronizando con la nube…',saved:'✓ Información sincronizada',error:'! No se pudo guardar la copia local'};
+  const labels={pending:'● Copia local guardada · pendiente de sincronización',syncing:'↻ Sincronizando con la nube…',saved:'✓ Información sincronizada',error:'! Falló el guardado local: revisa espacio y permisos del navegador'};
   el.textContent=labels[state]||labels.pending;
   el.dataset.state=state;
 }
@@ -425,19 +444,21 @@ async function syncPending(){
       const {error}=await supabaseClient.from('control_ti_audit').upsert(auditRows,{onConflict:'id',ignoreDuplicates:true});if(error)throw error;
     }
     localStorage.removeItem(pendingKey());
-    saveLocalSnapshot(false);
+    await saveLocalSnapshot(false);
+    localStorage.removeItem(pendingKey());
     setSyncStatus('saved');
   }catch(error){console.error('Sincronización pendiente:',error);setSyncStatus('pending')}
   finally{syncRunning=false;stats()}
 }
 async function persist(){
-  saveLocalSnapshot(true);
+  const saved=await saveLocalSnapshot(true);
   stats();
+  if(!saved)throw new Error('No se pudo guardar una copia local. Exporta los registros y revisa el almacenamiento del navegador.');
   if(navigator.onLine)await syncPending();
 }
 function log(action,id,detail){
   const a={id:uid(),action,record:id,detail,by:who(),at:date()};db.audit.unshift(a);
-  saveLocalSnapshot(true);
+  void saveLocalSnapshot(true);
 }
 function stats(){$('nMoves').textContent=db.records.filter(r=>r.kind==='movement').length;$('nChecks').textContent=db.records.filter(r=>r.kind==='check').length}
 async function loadCloudData(){
@@ -450,9 +471,10 @@ async function loadCloudData(){
   const rows=rr.data||[];
   db.records=rows.filter(x=>!x.deleted_at).map(x=>{const payload={...x.payload};delete payload.serial;return {...payload,__created_by:x.created_by};});
   db.trash=rows.filter(x=>x.deleted_at).map(x=>{const payload={...x.payload};delete payload.serial;return {id:x.id,record:{...payload,__created_by:x.created_by},by:x.deleted_by_name||'—',at:new Date(x.deleted_at).toLocaleString('es-CO'),deleted_at:x.deleted_at};});
+  const renamed=normalizeLegacyTL();if(renamed)localStorage.setItem(pendingKey(),'1');
   db.audit=(ar.data||[]).map(x=>({id:x.id,record:x.record_id,action:x.action,detail:x.detail,by:x.actor_name,at:new Date(x.created_at).toLocaleString('es-CO')}));
   profiles=pr.data||[];render();
-  saveLocalSnapshot(false);
+  await saveLocalSnapshot(false);
 }
 function setupAppUI(){
   TL.forEach(t=>['moveTL','checkTL'].forEach(id=>{if(!Array.from($(id).options).some(o=>o.value===t))$(id).add(new Option(t,t))}));
@@ -472,8 +494,8 @@ async function enterApp(user){
   if(!prof||!prof.active){await supabaseClient.auth.signOut();throw new Error('Esta cuenta no tiene acceso activo. Solicita al administrador que la habilite.');}
   current={userId:user.id,name:prof.full_name||prof.email,role:prof.role};
   const hasPending=localStorage.getItem(pendingKey())==='1';
-  if(hasPending){if(!loadLocalSnapshot())await loadCloudData();else if(navigator.onLine)await syncPending();}
-  else{try{await loadCloudData()}catch(loadError){if(!loadLocalSnapshot())throw loadError;console.warn('Trabajando con copia local; la nube no responde.',loadError);setSyncStatus('pending')}}
+  if(hasPending){if(!await loadLocalSnapshot())await loadCloudData();else if(navigator.onLine)await syncPending();}
+  else{try{await loadCloudData()}catch(loadError){if(!await loadLocalSnapshot())throw loadError;console.warn('Trabajando con copia local; la nube no responde.',loadError);setSyncStatus('pending')}}
   subscribeRealtime();
   $('login').classList.add('hidden');$('app').classList.remove('hidden');$('who').textContent=current.name;$('welcome').textContent='Hola, '+current.name;$('role').textContent=current.role==='admin'?'Perfil administrador':'Perfil de TI';$('adminNav').classList.toggle('hidden',current.role!=='admin');
   $('userRows').innerHTML=profiles.length?'<div class="tablewrap"><table><tr><th>Nombre visible</th><th>Usuario de acceso</th><th>Perfil</th><th>Estado</th></tr>'+profiles.map(u=>`<tr><td>${esc(u.full_name||'Usuario')}</td><td>${esc(u.username||u.email?.split('@')[0]||'—')}</td><td>${u.role==='admin'?'Administrador':'TI'}</td><td>${u.active?'Activo':'Inactivo'}</td></tr>`).join('')+'</table></div>':'<p class="muted">No hay usuarios para mostrar.</p>';
