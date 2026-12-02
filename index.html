@@ -380,6 +380,9 @@ const SUPABASE_URL='https://qexmjowbrdzrqebeumhc.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY='sb_publishable_edh-W8NXk4-KTnh00iGGSA_uNx7RF6U';
 if(!window.supabase?.createClient){alert('No se pudo cargar el componente de conexión. Revisa tu conexión a internet.')}const supabaseClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
 const TL=['OSSO','JOSE','JEISSON','BREYNER','JIMENA','LAURA','PAULA','NICK'], ITEMS=['Computadores encendidos y funcionando','Conexión a internet','Cargadores disponibles','Novedades o daños en computadores'],KEY='callpeople_controlti_v1';
+function safeLocalGet(k){try{return safeLocalGet(k)}catch(e){console.warn('localStorage read failed',e);return null}}
+function safeLocalSet(k,v){try{safeLocalSet(k,v);return true}catch(e){console.warn('localStorage write failed',e);return false}}
+function safeLocalRemove(k){try{safeLocalRemove(k);return true}catch(e){console.warn('localStorage remove failed',e);return false}}
 let db={records:[],trash:[],audit:[]},current=null,profiles=[],liveChannel=null;
 const $=x=>document.getElementById(x);
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -402,7 +405,7 @@ async function idbPutSnapshot(value){const d=await openLocalDb();await new Promi
 async function idbGetSnapshot(){const d=await openLocalDb();return await new Promise((resolve,reject)=>{const tx=d.transaction('snapshots','readonly'),req=tx.objectStore('snapshots').get(offlineKey());req.onsuccess=()=>resolve(req.result||null);req.onerror=()=>reject(req.error)})}
 function normalizeLegacyTL(){let changed=false;const fix=r=>{if(r&&String(r.tl||'').trim().toUpperCase()==='PILAR'){r.tl='JOSE';changed=true}};db.records.forEach(fix);db.trash.forEach(x=>fix(x.record));return changed}
 async function saveLocalSnapshot(pending=true){
-  const snapshot={records:db.records,trash:db.trash,audit:db.audit,profiles,updatedAt:new Date().toISOString()};
+  const snapshot={records:db.records,trash:db.trash,audit:db.audit,profiles,pending:!!pending,updatedAt:new Date().toISOString()};
   try{
     await idbPutSnapshot(snapshot);
     if(pending)localStorage.setItem(pendingKey(),'1');
@@ -412,6 +415,7 @@ async function saveLocalSnapshot(pending=true){
     catch(storageError){console.error('Falló IndexedDB y localStorage',idbError,storageError);setSyncStatus('error');return false}
   }
 }
+async function hasPendingChanges(){if(safeLocalGet(pendingKey())==='1')return true;try{return (await idbGetSnapshot())?.pending===true}catch(e){return false}}
 async function loadLocalSnapshot(){
   try{
     let data=null;try{data=await idbGetSnapshot()}catch(e){console.warn('No se pudo leer IndexedDB',e)}
@@ -511,9 +515,7 @@ async function enterApp(user){
 }
 async function start(){
   $('login').classList.remove('hidden');
-  const {data:{session}}=await supabaseClient.auth.getSession();
-  if(session){try{await enterApp(session.user)}catch(e){$('loginError').textContent=e.message||'No se pudo abrir la sesión.'}}
-}
+  try{const {data:{session},error}=await supabaseClient.auth.getSession();if(error)throw error;if(session){try{await enterApp(session.user)}catch(e){$('loginError').textContent=e.message||'No se pudo abrir la sesión.'}}}catch(e){console.error('Error al iniciar sesión',e);$('loginError').textContent='No se pudo consultar la sesión: '+(e.message||'revisa conexión o almacenamiento')}}
 window.addEventListener('online',()=>{if(current?.userId)syncPending()});
 window.addEventListener('offline',()=>{if(current?.userId)setSyncStatus('pending')});
 const LOGIN_ALIASES={
