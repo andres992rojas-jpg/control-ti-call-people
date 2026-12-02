@@ -441,6 +441,7 @@ async function syncPending(){
   if(syncRunning||!navigator.onLine||!current?.userId)return;
   if(!await hasPendingChanges())return;
   syncRunning=true;setSyncStatus('syncing');
+  const syncUserId=current.userId;
   // Subir una fotografía fija. Nunca marcar como sincronizado si hubo cambios durante el envío.
   const batch={records:db.records.map(x=>({...x})),trash:db.trash.map(x=>({...x,record:{...x.record}})),audit:db.audit.map(x=>({...x}))};
   const fingerprint=JSON.stringify(batch);
@@ -454,6 +455,8 @@ async function syncPending(){
       const auditRows=batch.audit.map(a=>({id:a.id,record_id:a.record||null,action:a.action,detail:a.detail,actor_name:a.by||who(),actor_id:current.userId,created_at:new Date().toISOString()}));
       const {error}=await supabaseClient.from('control_ti_audit').upsert(auditRows,{onConflict:'id',ignoreDuplicates:true});if(error)throw error;
     }
+    // Si el usuario cerró sesión mientras la petición estaba en curso, no tocar la copia local.
+    if(current?.userId!==syncUserId){setSyncStatus('pending');return;}
     const currentFingerprint=JSON.stringify({records:db.records,trash:db.trash,audit:db.audit});
     if(currentFingerprint===fingerprint){
       const saved=await saveLocalSnapshot(false);
@@ -463,7 +466,7 @@ async function syncPending(){
       await saveLocalSnapshot(true);
       setSyncStatus('pending');
     }
-  }catch(error){console.error('Sincronización pendiente:',error);await saveLocalSnapshot(true);setSyncStatus('pending')}
+  }catch(error){console.error('Sincronización pendiente:',error);safeLocalSet(pendingKey(),'1');setSyncStatus('pending')}
   finally{
     syncRunning=false;stats();
     // Si hubo cambios mientras se sincronizaba, hacer otro ciclo sin bloquear formularios ni cierre de sesión.
