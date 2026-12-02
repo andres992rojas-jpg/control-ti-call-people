@@ -422,7 +422,8 @@ async function loadLocalSnapshot(){
     if(!data){const raw=localStorage.getItem(offlineKey());if(raw)data=JSON.parse(raw)}
     if(!data)return false;
     db.records=data.records||[];db.trash=data.trash||[];db.audit=data.audit||[];profiles=data.profiles||[];
-    if(normalizeLegacyTL())localStorage.setItem(pendingKey(),'1');
+    if(normalizeLegacyTL()){safeLocalSet(pendingKey(),'1');data.pending=true;await idbPutSnapshot(data)}
+    if(data.pending)safeLocalSet(pendingKey(),'1');
     render();return true;
   }catch(e){console.error('Copia local dañada',e);return false}
 }
@@ -511,7 +512,7 @@ async function enterApp(user){
   $('adminIdentityTarget').innerHTML=options;
   fillAdminIdentityFields();
   setupAppUI();
-  const legacy=JSON.parse(localStorage.getItem(KEY)||'null');$('legacyBox').classList.toggle('hidden',current.role!=='admin'||!legacy||(legacy.records||[]).length===0);
+  const legacy=JSON.parse(safeLocalGet(KEY)||'null');$('legacyBox').classList.toggle('hidden',current.role!=='admin'||!legacy||(legacy.records||[]).length===0);
 }
 async function start(){
   $('login').classList.remove('hidden');
@@ -565,7 +566,7 @@ $('loginForm').onsubmit=async e=>{
 $('logout').onclick=async()=>{if(liveChannel){await supabaseClient.removeChannel(liveChannel);liveChannel=null}await supabaseClient.auth.signOut();current=null;db={records:[],trash:[],audit:[]};profiles=[];$('app').classList.add('hidden');$('who').textContent='';$('loginPass').value='';$('loginUsername').value='';$('login').classList.remove('hidden')};
 $('importLegacyBtn').onclick=async()=>{
   if(current?.role!=='admin')return;
-  const legacy=JSON.parse(localStorage.getItem(KEY)||'null');if(!legacy)return;
+  const legacy=JSON.parse(safeLocalGet(KEY)||'null');if(!legacy)return;
   if(!confirm(`¿Importar ${legacy.records?.length||0} registros locales a la nube? Los registros existentes con el mismo ID no se duplicarán.`))return;
   const rows=(legacy.records||[]).map(r=>({id:r.id,kind:r.kind,tl:r.tl,payload:r,created_by:current.userId,deleted_at:null,deleted_by_name:null}));
   const trashed=(legacy.trash||[]).map(x=>({id:x.id,kind:x.record.kind,tl:x.record.tl,payload:x.record,created_by:current.userId,deleted_at:new Date().toISOString(),deleted_by_name:x.by||'Importado'}));
