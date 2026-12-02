@@ -380,9 +380,9 @@ const SUPABASE_URL='https://qexmjowbrdzrqebeumhc.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY='sb_publishable_edh-W8NXk4-KTnh00iGGSA_uNx7RF6U';
 if(!window.supabase?.createClient){alert('No se pudo cargar el componente de conexión. Revisa tu conexión a internet.')}const supabaseClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
 const TL=['OSSO','JOSE','JEISSON','BREYNER','JIMENA','LAURA','PAULA','NICK'], ITEMS=['Computadores encendidos y funcionando','Conexión a internet','Cargadores disponibles','Novedades o daños en computadores'],KEY='callpeople_controlti_v1';
-function safeLocalGet(k){try{return safeLocalGet(k)}catch(e){console.warn('localStorage read failed',e);return null}}
-function safeLocalSet(k,v){try{safeLocalSet(k,v);return true}catch(e){console.warn('localStorage write failed',e);return false}}
-function safeLocalRemove(k){try{safeLocalRemove(k);return true}catch(e){console.warn('localStorage remove failed',e);return false}}
+function safeLocalGet(k){try{return window.localStorage.getItem(k)}catch(e){console.warn('localStorage read failed',e);return null}}
+function safeLocalSet(k,v){try{window.localStorage.setItem(k,v);return true}catch(e){console.warn('localStorage write failed',e);return false}}
+function safeLocalRemove(k){try{window.localStorage.removeItem(k);return true}catch(e){console.warn('localStorage remove failed',e);return false}}
 let db={records:[],trash:[],audit:[]},current=null,profiles=[],liveChannel=null;
 const $=x=>document.getElementById(x);
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
