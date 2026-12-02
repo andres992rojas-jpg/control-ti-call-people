@@ -597,7 +597,8 @@ $('logout').onclick=async()=>{
   // El cierre de sesión no debe esperar a la sincronización ni a la desconexión del canal realtime.
   const channel=liveChannel;liveChannel=null;
   if(channel){try{Promise.resolve(supabaseClient.removeChannel(channel)).catch(e=>console.warn('No se pudo cerrar realtime:',e))}catch(e){console.warn(e)}}
-  const pending=await saveLocalSnapshot(true);
+  const hasPending=await hasPendingChanges();
+  const pending=await saveLocalSnapshot(hasPending);
   if(!pending){alert('No se pudo confirmar la copia local. No cierres ni limpies el navegador.');return}
   const signingOut=supabaseClient.auth.signOut();
   await Promise.race([signingOut,new Promise(resolve=>setTimeout(resolve,3500))]).catch(e=>console.warn('Cierre de sesión remoto:',e));
