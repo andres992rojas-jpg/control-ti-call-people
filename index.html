@@ -441,28 +441,41 @@ async function syncPending(){
   if(syncRunning||!navigator.onLine||!current?.userId)return;
   if(!await hasPendingChanges())return;
   syncRunning=true;setSyncStatus('syncing');
+  // Subir una fotografía fija. Nunca marcar como sincronizado si hubo cambios durante el envío.
+  const batch={records:db.records.map(x=>({...x})),trash:db.trash.map(x=>({...x,record:{...x.record}})),audit:db.audit.map(x=>({...x}))};
+  const fingerprint=JSON.stringify(batch);
   try{
     const rows=[
-      ...db.records.map(r=>({id:r.id,kind:r.kind,tl:r.tl,payload:cleanPayload(r),created_by:r.__created_by||current.userId,deleted_at:null,deleted_by_name:null})),
-      ...db.trash.map(x=>({id:x.id,kind:x.record.kind,tl:x.record.tl,payload:cleanPayload(x.record),created_by:x.record.__created_by||current.userId,deleted_at:x.deleted_at||new Date().toISOString(),deleted_by_name:x.by||who()}))
+      ...batch.records.map(r=>({id:r.id,kind:r.kind,tl:r.tl,payload:cleanPayload(r),created_by:r.__created_by||current.userId,deleted_at:null,deleted_by_name:null})),
+      ...batch.trash.map(x=>({id:x.id,kind:x.record.kind,tl:x.record.tl,payload:cleanPayload(x.record),created_by:x.record.__created_by||current.userId,deleted_at:x.deleted_at||new Date().toISOString(),deleted_by_name:x.by||who()}))
     ];
     if(rows.length){const {error}=await supabaseClient.from('control_ti_records').upsert(rows,{onConflict:'id'});if(error)throw error}
-    if(db.audit.length){
-      const auditRows=db.audit.map(a=>({id:a.id,record_id:a.record||null,action:a.action,detail:a.detail,actor_name:a.by||who(),actor_id:current.userId,created_at:new Date().toISOString()}));
+    if(batch.audit.length){
+      const auditRows=batch.audit.map(a=>({id:a.id,record_id:a.record||null,action:a.action,detail:a.detail,actor_name:a.by||who(),actor_id:current.userId,created_at:new Date().toISOString()}));
       const {error}=await supabaseClient.from('control_ti_audit').upsert(auditRows,{onConflict:'id',ignoreDuplicates:true});if(error)throw error;
     }
-    safeLocalRemove(pendingKey());
-    await saveLocalSnapshot(false);
-    localStorage.removeItem(pendingKey());
-    setSyncStatus('saved');
-  }catch(error){console.error('Sincronización pendiente:',error);setSyncStatus('pending')}
-  finally{syncRunning=false;stats()}
+    const currentFingerprint=JSON.stringify({records:db.records,trash:db.trash,audit:db.audit});
+    if(currentFingerprint===fingerprint){
+      const saved=await saveLocalSnapshot(false);
+      if(!saved)throw new Error('La nube recibió los datos, pero no se pudo actualizar el estado local.');
+      setSyncStatus('saved');
+    }else{
+      await saveLocalSnapshot(true);
+      setSyncStatus('pending');
+    }
+  }catch(error){console.error('Sincronización pendiente:',error);await saveLocalSnapshot(true);setSyncStatus('pending')}
+  finally{
+    syncRunning=false;stats();
+    // Si hubo cambios mientras se sincronizaba, hacer otro ciclo sin bloquear formularios ni cierre de sesión.
+    if(navigator.onLine&&current?.userId&&await hasPendingChanges())setTimeout(()=>{void syncPending()},700);
+  }
 }
 async function persist(){
+  // Confirmar primero el guardado local. La sincronización remota nunca bloquea el formulario.
   const saved=await saveLocalSnapshot(true);
   stats();
-  if(!saved)throw new Error('No se pudo guardar una copia local. Exporta los registros y revisa el almacenamiento del navegador.');
-  if(navigator.onLine)await syncPending();
+  if(!saved)throw new Error('No se pudo guardar una copia local. No cierres ni limpies el navegador; revisa el almacenamiento.');
+  if(navigator.onLine)void syncPending();
 }
 function log(action,id,detail){
   const a={id:uid(),action,record:id,detail,by:who(),at:date()};db.audit.unshift(a);
@@ -580,7 +593,17 @@ $('loginForm').onsubmit=async e=>{
   if(error){$('loginError').textContent='No se pudo iniciar sesión. Verifica tu usuario y contraseña.';return}
   try{await enterApp(data.user)}catch(err){$('loginError').textContent=err.message||'Error al cargar los datos.'}
 };
-$('logout').onclick=async()=>{if(liveChannel){await supabaseClient.removeChannel(liveChannel);liveChannel=null}await supabaseClient.auth.signOut();current=null;db={records:[],trash:[],audit:[]};profiles=[];$('app').classList.add('hidden');$('who').textContent='';$('loginPass').value='';$('loginUsername').value='';$('login').classList.remove('hidden')};
+$('logout').onclick=async()=>{
+  // El cierre de sesión no debe esperar a la sincronización ni a la desconexión del canal realtime.
+  const channel=liveChannel;liveChannel=null;
+  if(channel){try{Promise.resolve(supabaseClient.removeChannel(channel)).catch(e=>console.warn('No se pudo cerrar realtime:',e))}catch(e){console.warn(e)}}
+  const pending=await saveLocalSnapshot(true);
+  if(!pending){alert('No se pudo confirmar la copia local. No cierres ni limpies el navegador.');return}
+  const signingOut=supabaseClient.auth.signOut();
+  await Promise.race([signingOut,new Promise(resolve=>setTimeout(resolve,3500))]).catch(e=>console.warn('Cierre de sesión remoto:',e));
+  current=null;db={records:[],trash:[],audit:[]};profiles=[];
+  $('app').classList.add('hidden');$('who').textContent='';$('loginPass').value='';$('loginUsername').value='';$('login').classList.remove('hidden');
+};
 $('importLegacyBtn').onclick=async()=>{
   if(current?.role!=='admin')return;
   const legacy=JSON.parse(safeLocalGet(KEY)||'null');if(!legacy)return;
